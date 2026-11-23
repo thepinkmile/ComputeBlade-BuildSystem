@@ -1,0 +1,40 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: garage-init-layout
+  namespace: garage
+spec:
+  ttlSecondsAfterFinished: 300
+  template:
+    spec:
+      serviceAccountName: garage
+      restartPolicy: OnFailure
+      containers:
+        - name: init-layout
+          image: alpine/k8s:1.31.4
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Waiting for garage-0 pod to be Ready..."
+              kubectl wait --for=condition=Ready pod/garage-0 -n garage --timeout=120s
+
+              echo "Waiting for all 3 Garage nodes to join the cluster..."
+              until [ "$(kubectl exec garage-0 -n garage -- /garage status | grep -E '^[0-9a-f]{16}' | wc -l)" -eq 3 ]; do
+                sleep 3
+              done
+
+              STATUS=$(kubectl exec garage-0 -n garage -- /garage status)
+              if echo "$STATUS" | grep -q "NO ROLE ASSIGNED"; then
+                echo "Assigning 350G storage layout to all 3 nodes..."
+                for id in $(echo "$STATUS" | awk '/^[0-9a-f]{16}/ {print $1}'); do
+                  kubectl exec garage-0 -n garage -- /garage layout assign -z dc1 -c 350G "$id"
+                done
+                VERSION=$(kubectl exec garage-0 -n garage -- /garage layout show | awk '/Current cluster layout version:/ {print $5 + 1}')
+                VERSION=${VERSION:-1}
+                kubectl exec garage-0 -n garage -- /garage layout apply --version "$VERSION"
+                echo "Layout version $VERSION applied successfully."
+              else
+                echo "Cluster layout already configured."
+              fi

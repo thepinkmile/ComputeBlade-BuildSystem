@@ -1,0 +1,63 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: vlan1-only-allowlist
+  namespace: garage
+spec:
+  ipAllowList:
+    sourceRange:
+      - 192.168.1.0/24
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: garage-webui
+  namespace: garage
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`s3.home.gbt.org.uk`)
+      kind: Rule
+      middlewares:
+        - name: vlan1-only-allowlist
+      services:
+        - name: garage-webui
+          port: 3909
+  tls: {}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: garage-s3
+  namespace: garage
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`s3-api.home.gbt.org.uk`) || HostRegexp(`^.+\.s3-api\.home\.gbt\.org\.uk$`)
+      kind: Rule
+      middlewares:
+        - name: vlan1-only-allowlist
+      services:
+        - name: garage-api
+          port: 3900
+  tls: {}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: garage-admin
+  namespace: garage
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`s3-api-admin.home.gbt.org.uk`)
+      kind: Rule
+      middlewares:
+        - name: vlan1-only-allowlist
+      services:
+        - name: garage-api
+          port: 3903
+  tls: {}
