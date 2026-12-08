@@ -19,7 +19,15 @@
 
     - name: Reboot node if cgroups configuration changed
       ansible.builtin.reboot:
-      when: cgroups_updated.changed
+      when: cgroups_updated is changed
+
+    - name: Ensure /etc/rancher/k3s config directory exists
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
 
 - name: Bootstrap K3s Kubernetes Control Plane
   hosts: coordinators[0]
@@ -102,6 +110,22 @@
       ansible.builtin.set_fact:
         coordinator_private_ip: "{{ hostvars[coordinator_host]['ansible_facts'][private_vlan_interface]['ipv4']['address'] }}"
 
+    - name: Write declarative K3s HA server configuration
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        owner: root
+        group: root
+        mode: '0600'
+        content: |
+          server: "https://{{ coordinator_private_ip }}:6443"
+          token: "{{ k3s_cluster_token }}"
+          node-ip: "{{ ansible_facts[private_vlan_interface]['ipv4']['address'] }}"
+          flannel-iface: "{{ private_vlan_interface }}"
+          disable:
+            - servicelb
+            - traefik
+      register: ha_k3s_config
+
     - name: Check if K3s server service is already running
       ansible.builtin.systemd:
         name: k3s
@@ -138,25 +162,21 @@
 
     - name: Install K3s Server (skipping GitHub download)
       ansible.builtin.shell: |
-        curl -sfL --max-time 30 https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true K3S_URL="https://{{ coordinator_private_ip }}:6443" K3S_TOKEN="{{ k3s_cluster_token }}" sh -s - server \
-          --node-ip={{ ansible_facts[private_vlan_interface]['ipv4']['address'] }} \
-          --flannel-iface={{ private_vlan_interface }} \
-          --disable servicelb \
-          --disable traefik
+        curl -sfL --max-time 30 https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true sh -s - server
       register: ha_server_install
       when: >
         ha_k3s_binary_copied is changed or
         k3s_server_status.status.ActiveState != 'active' or
         needs_k3s_binary
 
-    - name: Start K3s HA Server with a bounded timeout
+    - name: Start or restart K3s HA Server with a bounded timeout
       ansible.builtin.systemd:
         name: k3s
         state: restarted
         enabled: true
-      async: 90
+      async: 180
       poll: 5
-      when: ha_server_install is changed
+      when: ha_server_install is changed or ha_k3s_config is changed
 
 - name: Join Workers to Kubernetes Cluster
   hosts: workers
@@ -211,17 +231,68 @@
       ansible.builtin.set_fact:
         needs_k3s_binary: "{{ k3s_agent_version.rc != 0 or k3s_version not in k3s_agent_version.stdout }}"
 
-    - name: Cordon and Drain worker node
-      ansible.builtin.command: >
-        kubectl drain {{ inventory_hostname | replace('.local', '-pods.local') }}
-        --ignore-daemonsets
-        --delete-emptydir-data
-        --force
+    - name: Write declarative K3s worker configuration on unjoined or upgrading workers
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        owner: root
+        group: root
+        mode: '0600'
+        content: |
+          server: "https://{{ coordinator_private_ip }}:6443"
+          token: "{{ k3s_cluster_token }}"
+          flannel-iface: "{{ private_vlan_interface }}"
+      register: worker_k3s_config
+      when: k3s_agent_status.status.ActiveState != 'active' or needs_k3s_binary
+
+    - name: Cordon and Drain worker node before binary upgrade
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - drain
+          - "{{ inventory_hostname | replace('.local', '-pods.local') }}"
+          - --ignore-daemonsets
+          - --delete-emptydir-data
+          - --force
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
       delegate_to: "{{ coordinator_host }}"
       changed_when: true
       when: >
         k3s_agent_status.status.ActiveState == 'active' and
         needs_k3s_binary
+
+    - name: Clean up stale worker credentials only if agent is NOT active
+      when: k3s_agent_status.status.ActiveState != 'active'
+      block:
+        - name: Stop k3s-agent before resetting stale credentials
+          ansible.builtin.systemd:
+            name: k3s-agent
+            state: stopped
+          failed_when: false
+
+        - name: Remove stale local node password and agent state
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/rancher/node
+            - /var/lib/rancher/k3s/agent
+            - /etc/systemd/system/k3s-agent.service.env
+
+        - name: Remove stale node-password secret from cluster
+          ansible.builtin.command:
+            argv:
+              - kubectl
+              - delete
+              - secret
+              - "{{ ansible_facts['hostname'].split('.')[0] }}.node-password.k3s"
+              - -n
+              - kube-system
+              - --ignore-not-found
+          environment:
+            KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+          delegate_to: "{{ coordinator_host }}"
+          changed_when: true
 
     - name: Fetch K3s binary from coordinator if any worker in batch needs it
       ansible.builtin.fetch:
@@ -244,8 +315,7 @@
 
     - name: Install K3s Agent on workers (skipping GitHub download)
       ansible.builtin.shell: |
-        curl -sfL --max-time 30 https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true K3S_URL="https://{{ coordinator_private_ip }}:6443" K3S_TOKEN="{{ k3s_cluster_token }}" sh -s - agent \
-          --flannel-iface={{ private_vlan_interface }}
+        curl -sfL --max-time 30 https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true sh -s - agent
       register: agent_install
       when: >
         k3s_binary_copied is changed or
@@ -257,16 +327,20 @@
         name: k3s-agent
         state: restarted
         enabled: true
-      async: 60
+      async: 180
       poll: 5
-      when: agent_install is changed
+      when: agent_install is changed or worker_k3s_config is changed
 
     - name: Uncordon worker node to return to scheduling pool
-      ansible.builtin.command: >
-        kubectl uncordon {{ inventory_hostname | replace('.local', '-pods.local') }}
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - uncordon
+          - "{{ inventory_hostname | replace('.local', '-pods.local') }}"
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
       delegate_to: "{{ coordinator_host }}"
       changed_when: true
       when: >
-        agent_install is changed and
+        (agent_install is changed or worker_k3s_config is changed) and
         k3s_agent_status.status.ActiveState == 'active'
-
