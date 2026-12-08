@@ -6,6 +6,7 @@
 
   tasks:
     - name: Install Longhorn dependencies
+      when: (nvme_gb | default(0) | int > 0) or (ssd_gb | default(0) | int > 0)
       block:
         - name: Install open-iscsi and NFS client utilities
           ansible.builtin.package:
@@ -19,4 +20,3 @@
             name: iscsid
             enabled: true
             state: started
-      when: nvme_gb | default(0) | int > 0
