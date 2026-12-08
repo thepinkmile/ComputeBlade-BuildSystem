@@ -6,6 +6,7 @@ namespace: longhorn-system
 resources:
   - namespace.yaml
   - dashboard-ingress.yaml
+  - storageclass-single.yaml
 
 helmCharts:
   - name: longhorn
@@ -20,6 +21,9 @@ helmCharts:
         defaultReplicaCount: 3
         createDefaultDiskLabeledNodes: false
         storageNetwork: default/vlan20-backplane
+        storageOverProvisioningPercentage: "200"
+        storageReservedPercentageForDefaultDisk: "10"
+        replicaAutoBalance: "best-effort"
       persistence:
         defaultClass: true
         defaultClassReplicaCount: 3
