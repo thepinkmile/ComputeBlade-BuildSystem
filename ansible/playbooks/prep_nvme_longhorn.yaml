@@ -60,7 +60,7 @@
         - name: Format the SSD partition as Ext4
           community.general.filesystem:
             fstype: ext4
-            dev: /dev/sdap1
+            dev: /dev/sda1
             # Multi-mount protection to prevent corruption across the cluster
             opts: -O mmp
             # force: false ensures Ansible will skip if ANY filesystem exists
@@ -69,7 +69,7 @@
         - name: Mount SSD partition to Longhorn path
           ansible.posix.mount:
             path: /var/lib/longhorn
-            src: /dev/sdap1
+            src: /dev/sda1
             fstype: ext4
             # Optimized parameters to protect drive life
             opts: defaults,noatime,nodiratime
