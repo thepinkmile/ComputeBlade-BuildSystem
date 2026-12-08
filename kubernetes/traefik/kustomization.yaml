@@ -21,6 +21,14 @@ helmCharts:
       service:
         enabled: false
 
+      ports:
+        git-ssh:
+          port: 9022
+          expose:
+            default: false
+          exposedPort: 9022
+          protocol: TCP
+
       ingressRoute:
         dashboard:
           enabled: false

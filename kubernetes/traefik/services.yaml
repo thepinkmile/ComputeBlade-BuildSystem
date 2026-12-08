@@ -22,6 +22,10 @@ spec:
       port: 443
       targetPort: websecure
       protocol: TCP
+    - name: git-ssh
+      port: 9022
+      targetPort: git-ssh
+      protocol: TCP
 
 # --- 2. VLAN 10 (Public Proxy Only) ---
 ---
