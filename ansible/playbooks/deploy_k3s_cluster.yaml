@@ -113,17 +113,50 @@
       failed_when: false
       changed_when: false
 
-    - name: Download and install K3s Server
+    - name: Determine if HA coordinator needs K3s binary
+      ansible.builtin.set_fact:
+        needs_k3s_binary: "{{ k3s_server_version.rc != 0 or k3s_version not in k3s_server_version.stdout }}"
+
+    - name: Fetch K3s binary from primary coordinator if any HA node needs it
+      ansible.builtin.fetch:
+        src: /usr/local/bin/k3s
+        dest: /tmp/k3s-arm64
+        flat: true
+      delegate_to: "{{ coordinator_host }}"
+      run_once: true
+      when: ansible_play_batch | map('extract', hostvars, 'needs_k3s_binary') is any
+
+    - name: Copy K3s binary to HA coordinator over LAN
+      ansible.builtin.copy:
+        src: /tmp/k3s-arm64
+        dest: /usr/local/bin/k3s
+        owner: root
+        group: root
+        mode: '0755'
+      register: ha_k3s_binary_copied
+      when: needs_k3s_binary
+
+    - name: Install K3s Server (skipping GitHub download)
       ansible.builtin.shell: |
-        curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="{{ k3s_version }}" K3S_URL="https://{{ coordinator_private_ip }}:6443" K3S_TOKEN="{{ k3s_cluster_token }}" sh -s - server \
+        curl -sfL --max-time 30 https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true K3S_URL="https://{{ coordinator_private_ip }}:6443" K3S_TOKEN="{{ k3s_cluster_token }}" sh -s - server \
           --node-ip={{ ansible_facts[private_vlan_interface]['ipv4']['address'] }} \
           --flannel-iface={{ private_vlan_interface }} \
           --disable servicelb \
           --disable traefik
+      register: ha_server_install
       when: >
+        ha_k3s_binary_copied is changed or
         k3s_server_status.status.ActiveState != 'active' or
-        k3s_server_version.rc != 0 or
-        k3s_version not in k3s_server_version.stdout
+        needs_k3s_binary
+
+    - name: Start K3s HA Server with a bounded timeout
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted
+        enabled: true
+      async: 90
+      poll: 5
+      when: ha_server_install is changed
 
 - name: Join Workers to Kubernetes Cluster
   hosts: workers
@@ -174,7 +207,11 @@
       failed_when: false
       changed_when: false
 
-    - name: Cordon and Drain ComputeBlade
+    - name: Determine if worker needs K3s binary
+      ansible.builtin.set_fact:
+        needs_k3s_binary: "{{ k3s_agent_version.rc != 0 or k3s_version not in k3s_agent_version.stdout }}"
+
+    - name: Cordon and Drain worker node
       ansible.builtin.command: >
         kubectl drain {{ inventory_hostname | replace('.local', '-pods.local') }}
         --ignore-daemonsets
@@ -184,24 +221,52 @@
       changed_when: true
       when: >
         k3s_agent_status.status.ActiveState == 'active' and
-        k3s_agent_version.rc == 0 and
-        k3s_version not in k3s_agent_version.stdout
+        needs_k3s_binary
 
-    - name: Download and install K3s Agent on workers
+    - name: Fetch K3s binary from coordinator if any worker in batch needs it
+      ansible.builtin.fetch:
+        src: /usr/local/bin/k3s
+        dest: /tmp/k3s-arm64
+        flat: true
+      delegate_to: "{{ coordinator_host }}"
+      run_once: true
+      when: ansible_play_batch | map('extract', hostvars, 'needs_k3s_binary') is any
+
+    - name: Copy K3s binary directly to worker over LAN
+      ansible.builtin.copy:
+        src: /tmp/k3s-arm64
+        dest: /usr/local/bin/k3s
+        owner: root
+        group: root
+        mode: '0755'
+      register: k3s_binary_copied
+      when: needs_k3s_binary
+
+    - name: Install K3s Agent on workers (skipping GitHub download)
       ansible.builtin.shell: |
-        curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="{{ k3s_version }}" K3S_URL="https://{{ coordinator_private_ip }}:6443" K3S_TOKEN="{{ k3s_cluster_token }}" sh -s - agent \
+        curl -sfL --max-time 30 https://get.k3s.io | INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_SKIP_START=true K3S_URL="https://{{ coordinator_private_ip }}:6443" K3S_TOKEN="{{ k3s_cluster_token }}" sh -s - agent \
           --flannel-iface={{ private_vlan_interface }}
       register: agent_install
       when: >
+        k3s_binary_copied is changed or
         k3s_agent_status.status.ActiveState != 'active' or
-        k3s_agent_version.rc != 0 or
-        k3s_version not in k3s_agent_version.stdout
+        needs_k3s_binary
 
-    - name: Uncordon ComputeBlade to return to scheduling pool
+    - name: Start K3s Agent with a bounded timeout
+      ansible.builtin.systemd:
+        name: k3s-agent
+        state: restarted
+        enabled: true
+      async: 60
+      poll: 5
+      when: agent_install is changed
+
+    - name: Uncordon worker node to return to scheduling pool
       ansible.builtin.command: >
         kubectl uncordon {{ inventory_hostname | replace('.local', '-pods.local') }}
       delegate_to: "{{ coordinator_host }}"
       changed_when: true
       when: >
-        agent_install.changed and
+        agent_install is changed and
         k3s_agent_status.status.ActiveState == 'active'
+
