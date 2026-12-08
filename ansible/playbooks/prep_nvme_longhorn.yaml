@@ -49,6 +49,44 @@
 
     - name: Configure and Mount SSD Storage
       block:
+        - name: Detect USB Vendor:Product ID for sda
+          ansible.builtin.shell: |
+            set -o pipefail
+            SYS_PATH=$(readlink -f /sys/block/sda/device)
+            while [ "$SYS_PATH" != "/" ]; do
+              if [ -f "$SYS_PATH/idVendor" ] && [ -f "$SYS_PATH/idProduct" ]; then
+                echo "$(cat "$SYS_PATH/idVendor"):$(cat "$SYS_PATH/idProduct")"
+                exit 0
+              fi
+              SYS_PATH=$(dirname "$SYS_PATH")
+            done
+            exit 1
+          args:
+            executable: /bin/bash
+          register: usb_adapter_id
+          changed_when: false
+
+        - name: Locate cmdline.txt path
+          ansible.builtin.stat:
+            path: /boot/firmware/cmdline.txt
+          register: firmware_cmdline
+
+        - name: Set cmdline.txt path fact
+          ansible.builtin.set_fact:
+            cmdline_path: "{{ '/boot/firmware/cmdline.txt' if firmware_cmdline.stat.exists else '/boot/cmdline.txt' }}"
+
+        - name: Add detected USB quirk to cmdline.txt
+          ansible.builtin.replace:
+            path: "{{ cmdline_path }}"
+            regexp: '^((?!.*usb-storage\.quirks={{ usb_adapter_id.stdout }}:u).*)$'
+            replace: '\1 usb-storage.quirks={{ usb_adapter_id.stdout }}:u'
+          register: usb_quirk_added
+
+        - name: Reboot node to apply USB quirk
+          ansible.builtin.reboot:
+            reboot_timeout: 300
+          when: usb_quirk_added.changed
+
         - name: Partition the SSD drive if unpartitioned
           community.general.parted:
             device: /dev/sda
@@ -62,7 +100,7 @@
             fstype: ext4
             dev: /dev/sda1
             # Multi-mount protection to prevent corruption across the cluster
-            opts: -O mmp
+            opts: "-O mmp -E nodiscard"
             # force: false ensures Ansible will skip if ANY filesystem exists
             force: false
 
