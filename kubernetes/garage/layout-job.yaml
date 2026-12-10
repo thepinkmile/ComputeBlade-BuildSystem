@@ -3,6 +3,9 @@ kind: Job
 metadata:
   name: garage-init-layout
   namespace: garage
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
 spec:
   ttlSecondsAfterFinished: 300
   template:
