@@ -1,0 +1,69 @@
+---
+- name: Configure K3s containerd registry mirrors with fallback
+  hosts: all
+  become: true
+  serial: 1
+  vars:
+    nexus_registry: "https://docker.home.gbt.org.uk"
+
+  tasks:
+    - name: Ensure /etc/rancher/k3s directory exists
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write /etc/rancher/k3s/registries.yaml
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/registries.yaml
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          mirrors:
+            docker.io:
+              endpoint:
+                - "{{ nexus_registry }}"
+                - "https://registry-1.docker.io"
+            ghcr.io:
+              endpoint:
+                - "{{ nexus_registry }}"
+                - "https://ghcr.io"
+            quay.io:
+              endpoint:
+                - "{{ nexus_registry }}"
+                - "https://quay.io"
+            registry.k8s.io:
+              endpoint:
+                - "{{ nexus_registry }}"
+                - "https://registry.k8s.io"
+      register: registries_config
+
+    - name: Check which K3s systemd unit is installed
+      ansible.builtin.systemd:
+        name: k3s
+      register: k3s_server_service
+      failed_when: false
+
+    - name: Restart k3s service on server nodes (one at a time)
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted
+      when:
+        - registries_config.changed
+        - k3s_server_service.status.LoadState | default('not-found') == 'loaded'
+
+    - name: Restart k3s-agent service on worker nodes (one at a time)
+      ansible.builtin.systemd:
+        name: k3s-agent
+        state: restarted
+      when:
+        - registries_config.changed
+        - k3s_server_service.status.LoadState | default('not-found') != 'loaded'
+
+    - name: Pause briefly between nodes to let Longhorn/pods settle
+      ansible.builtin.pause:
+        seconds: 60
+      when: registries_config.changed
