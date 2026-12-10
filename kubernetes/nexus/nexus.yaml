@@ -52,6 +52,33 @@ spec:
                 echo "Waiting for PostgreSQL..."
                 sleep 2
               done
+        - name: configure-postgres
+          image: busybox:1.37.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: postgres-password
+          command:
+            - sh
+            - -c
+            - |
+              mkdir -p /nexus-data/etc/fabric
+              cat <<EOF > /nexus-data/etc/fabric/nexus-store.properties
+              name=nexus
+              type=jdbc
+              jdbcUrl=jdbc:postgresql://nexus-postgres:5432/nexus
+              username=nexus
+              password=${POSTGRES_PASSWORD}
+              EOF
+          volumeMounts:
+            - name: nexus-data
+              mountPath: /nexus-data
       containers:
         - name: nexus
           image: sonatype/nexus3:3.98.4-alpine
@@ -67,19 +94,6 @@ spec:
           env:
             - name: INSTALL4J_ADD_VM_PARAMS
               value: "-Xms1024m -Xmx2048m -XX:MaxDirectMemorySize=2048m -Djava.util.prefs.userRoot=/nexus-data/javaprefs -Dnexus.secrets.file=/etc/nexus-secrets/nexus-secrets.json"
-            - name: NEXUS_SECURITY_SSRF_ENABLED
-              value: "false"
-            - name: NEXUS_DATASTORE_NEXUS_TYPE
-              value: "jdbc"
-            - name: NEXUS_DATASTORE_NEXUS_JDBC_URL
-              value: "jdbc:postgresql://nexus-postgres:5432/nexus"
-            - name: NEXUS_DATASTORE_NEXUS_USERNAME
-              value: "nexus"
-            - name: NEXUS_DATASTORE_NEXUS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: nexus-secrets
-                  key: postgres-password
           volumeMounts:
             - name: nexus-data
               mountPath: /nexus-data
