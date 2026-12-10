@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexus-s3-shim
+  namespace: nexus
+data:
+  default.conf: |
+    server {
+        listen 127.0.0.1:9000;
+        client_max_body_size 0;
+        proxy_request_buffering off;
+        proxy_buffering off;
+
+        location ~ ^/([^/]+) {
+            set $bucket $1;
+
+            # Return standard S3 404 NoSuchBucketPolicy when Nexus probes ?policy
+            if ($arg_policy != "") {
+                add_header Content-Type application/xml always;
+                return 404 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchBucketPolicy</Code><Message>The bucket policy does not exist</Message><BucketName>$bucket</BucketName></Error>';
+            }
+
+            # Handle bare ?policy flag with empty value ($args = "policy")
+            if ($args = "policy") {
+                add_header Content-Type application/xml always;
+                return 404 '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchBucketPolicy</Code><Message>The bucket policy does not exist</Message><BucketName>$bucket</BucketName></Error>';
+            }
+
+            proxy_pass http://garage-api.garage:3900;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header Connection "";
+        }
+
+        location / {
+            proxy_pass http://garage-api.garage:3900;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header Connection "";
+        }
+    }

@@ -107,7 +107,7 @@ spec:
             - name: GITEA__storage__MINIO_BUCKET
               value: "gitea"
             - name: GITEA__storage__MINIO_LOCATION
-              value: "garage"
+              value: "us-east-1"
             - name: GITEA__storage__MINIO_USE_SSL
               value: "false"
             - name: GITEA__storage__MINIO_ACCESS_KEY_ID

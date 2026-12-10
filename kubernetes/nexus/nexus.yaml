@@ -1,0 +1,151 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexus
+  namespace: nexus
+spec:
+  selector:
+    app: nexus
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+    - name: docker
+      port: 8082
+      targetPort: 8082
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nexus
+  namespace: nexus
+spec:
+  serviceName: nexus
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nexus
+  template:
+    metadata:
+      labels:
+        app: nexus
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 200
+        runAsGroup: 200
+        fsGroup: 200
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-for-postgres
+          image: postgres:19.0-alpine3.25
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h nexus-postgres -p 5432 -U nexus; do
+                echo "Waiting for PostgreSQL..."
+                sleep 2
+              done
+      containers:
+        - name: nexus
+          image: sonatype/nexus3:3.98.4-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8081
+            - name: docker
+              containerPort: 8082
+          env:
+            - name: INSTALL4J_ADD_VM_PARAMS
+              value: "-Xms1024m -Xmx2048m -XX:MaxDirectMemorySize=2048m -Djava.util.prefs.userRoot=/nexus-data/javaprefs -Dnexus.secrets.file=/etc/nexus-secrets/nexus-secrets.json"
+            - name: NEXUS_SECURITY_SSRF_ENABLED
+              value: "false"
+            - name: NEXUS_DATASTORE_NEXUS_TYPE
+              value: "jdbc"
+            - name: NEXUS_DATASTORE_NEXUS_JDBC_URL
+              value: "jdbc:postgresql://nexus-postgres:5432/nexus"
+            - name: NEXUS_DATASTORE_NEXUS_USERNAME
+              value: "nexus"
+            - name: NEXUS_DATASTORE_NEXUS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: postgres-password
+          volumeMounts:
+            - name: nexus-data
+              mountPath: /nexus-data
+            - name: nexus-encryption-key
+              mountPath: /etc/nexus-secrets
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /service/rest/v1/status
+              port: 8081
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /service/rest/v1/status
+              port: 8081
+            initialDelaySeconds: 120
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              memory: 4Gi
+        - name: s3-shim
+          image: nginxinc/nginx-unprivileged:1.29.1-alpine
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: s3-shim
+              containerPort: 9000
+          volumeMounts:
+            - name: s3-shim-config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: s3-shim-config
+          configMap:
+            name: nexus-s3-shim
+        - name: nexus-encryption-key
+          secret:
+            secretName: nexus-secrets
+            defaultMode: 0400
+            items:
+              - key: nexus-secrets.json
+                path: nexus-secrets.json
+  volumeClaimTemplates:
+    - metadata:
+        name: nexus-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: longhorn
+        resources:
+          requests:
+            storage: 50Gi
