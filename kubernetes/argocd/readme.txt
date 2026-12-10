@@ -15,3 +15,4 @@ $b64 = kubectl --context cb-cluster-context get secret argocd-initial-admin-secr
 
 # login with initial admin password
 - reset password
+- check and manually sync application set
