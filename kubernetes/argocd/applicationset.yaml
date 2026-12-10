@@ -1,0 +1,39 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: cluster-infrastructure
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: &repoURL "http://gitea.gitea:3000/ThePinkMile/ComputeBlade-BuildSystem.git"
+        revision: HEAD
+        directories:
+          - path: kubernetes/*
+          - path: kubernetes/multus
+            exclude: true
+    - git:
+        repoURL: *repoURL
+        revision: HEAD
+        directories:
+          - path: kubernetes/multus
+        values:
+          namespace: "kube-system"
+  template:
+    metadata:
+      name: "{{.path.basename}}"
+    spec:
+      project: default
+      source:
+        repoURL: *repoURL
+        targetRevision: HEAD
+        path: "{{.path.path}}"
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{.path.basename}}"
+      syncPolicy:
+        syncOptions:
+          - CreateNamespace=true
+          - ServerSideApply=true
